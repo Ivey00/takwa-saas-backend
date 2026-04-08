@@ -1,0 +1,5 @@
+model,cv_f1,test_f1,precision,recall,accuracy
+Logistic Regression,0.2771,0.2723,0.2357,0.3522,0.5894
+Naive Bayes,0.1709,0.1498,0.1332,0.3047,0.3994
+SVM (LinearSVC),0.2856,0.2959,0.2676,0.3554,0.6544
+Random Forest,0.1268,0.1266,0.2979,0.1069,0.7073
