@@ -117,6 +117,15 @@ def emotion_en(emotion_ar: str) -> str:
 
 
 print(f"[Startup] {len(_ar_en_emotion)} unique enhanced_emotion_ar → en mappings")
+# ---------------------------------------------------------------------------
+# Build surah navigation map (surah_roman → ordered list of ayahs)
+# Used to serve prev/next ayah for context navigation in the frontend.
+# ---------------------------------------------------------------------------
+_surah_nav: dict[str, list[dict]] = {}
+for _surah, _group in dataset.groupby('surah_name_roman', sort=False):
+    _surah_nav[str(_surah)] = _group[['ayah_ar', 'ayah_en']].to_dict('records')
+
+print(f"[Startup] Navigation map: {len(_surah_nav)} surahs indexed")
 print("[Startup] Ready.\n")
 
 # ---------------------------------------------------------------------------
@@ -143,6 +152,12 @@ class PredictRequest(BaseModel):
     text: str = Field(..., min_length=3, description="Texte arabe de l'utilisateur")
 
 
+class ContextAyah(BaseModel):
+    """Verset adjacent (avant ou après) pour la navigation contextuelle."""
+    ayah_ar: str
+    ayah_en: str
+
+
 class AyahResult(BaseModel):
     surah_name_ar:      str
     surah_name_roman:   str
@@ -153,6 +168,8 @@ class AyahResult(BaseModel):
     enhanced_emotion_en: str
     similarity_score:   float
     relevance_score:    float
+    prev_ayah:          ContextAyah | None = None
+    next_ayah:          ContextAyah | None = None
 
 
 class PredictResponse(BaseModel):
@@ -243,13 +260,17 @@ def retrieve_ayahs(
     # --- Filtrage data.csv ---
     mask = (
         (dataset['emotion'] == emotion_class) &
-        (dataset['enhanced_emotion_ar'].isin(top_emotions))
+        (dataset['enhanced_emotion_ar'].isin(top_emotions)) &
+        (dataset['ayah_ar'].str.split().str.len() > 4)
     )
     matches = dataset[mask].copy()
 
     # Fallback si aucune correspondance sur les top-K émotions
     if matches.empty:
-        fallback_mask = dataset['emotion'] == emotion_class
+        fallback_mask = (
+            (dataset['emotion'] == emotion_class) &
+            (dataset['ayah_ar'].str.split().str.len() > 4)
+        )
         matches = dataset[fallback_mask].copy()
         if matches.empty:
             return matched_emotion_ar, []
@@ -273,6 +294,17 @@ def retrieve_ayahs(
     return matched_emotion_ar, _build_results(top, top_emo_sims, matched_emotion_ar)
 
 
+def _get_context(surah_roman: str, ayah_ar: str) -> tuple[dict | None, dict | None]:
+    """Return (prev_ayah, next_ayah) dicts for a given verse within its surah."""
+    verses = _surah_nav.get(surah_roman, [])
+    for i, v in enumerate(verses):
+        if v['ayah_ar'] == ayah_ar:
+            prev_v = verses[i - 1] if i > 0 else None
+            next_v = verses[i + 1] if i < len(verses) - 1 else None
+            return prev_v, next_v
+    return None, None
+
+
 def _build_results(
     top: pd.DataFrame,
     top_emo_sims: dict[str, float],
@@ -286,16 +318,22 @@ def _build_results(
 
         final = float(row.get('_final_score', row.get('similarity_score', 0.0)))
 
+        surah_roman = str(row.get('surah_name_roman', ''))
+        ayah_ar_text = str(row.get('ayah_ar', ''))
+        prev_v, next_v = _get_context(surah_roman, ayah_ar_text)
+
         results.append({
             'surah_name_ar':       str(row.get('surah_name_ar', '')),
-            'surah_name_roman':    str(row.get('surah_name_roman', '')),
-            'ayah_ar':             str(row.get('ayah_ar', '')),   # JAMAIS modifié
+            'surah_name_roman':    surah_roman,
+            'ayah_ar':             ayah_ar_text,   # JAMAIS modifié
             'ayah_en':             str(row.get('ayah_en', '')),
             'tafsir':              str(row.get('tafsir', '')),
             'enhanced_emotion_ar': e_ar,
             'enhanced_emotion_en': emotion_en(e_ar),
             'similarity_score':    float(row.get('similarity_score', 0.0)),
             'relevance_score':     round(final, 4),
+            'prev_ayah':           prev_v,
+            'next_ayah':           next_v,
         })
     return results
 
